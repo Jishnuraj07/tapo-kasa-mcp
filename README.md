@@ -1,0 +1,110 @@
+# tapo-kasa-mcp
+
+An [MCP](https://modelcontextprotocol.io) server that lets AI agents (Claude Code,
+Claude Desktop, any MCP client) control **TP-Link Kasa and Tapo** smart devices on
+your local network: plugs, power strips, bulbs, light strips, wall switches and
+hub sensors.
+
+It builds on [python-kasa](https://github.com/python-kasa/python-kasa) and adds
+light-strip extras recovered by reverse-engineering the Tapo app: custom animated
+effects and per-segment colors. The research is in
+[tapo-l920-reverse-engineering](https://github.com/Jishnuraj07/tapo-l920-reverse-engineering).
+
+Everything runs on your LAN. No TP-Link cloud calls are made at runtime.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `list_devices` | Devices on the network with live state (`refresh=true` rescans) |
+| `device_status` | One device's power, light state, capabilities, energy, and features |
+| `list_features` / `set_feature` | Read or change any setting a device exposes (works for every device type) |
+| `set_power` | On/off for one or many devices, power-strip sockets, or the groups `all` / `lights` / `plugs` |
+| `set_light` | Brightness, color (name, `#hex`, `[h,s,b]`) or white temperature (`2700K`) in one call |
+| `list_effects` / `set_effect` | Built-in effects on strips and bulbs, or `off` |
+| `custom_effect` | Your own animated effect: `flow` (colors travel along the strip) or `twinkle` |
+| `segment_colors` | Static color bands along a Tapo light strip (L900/L920/L930) |
+| `energy_usage` | Watts and kWh for energy-monitoring plugs |
+| `scene_save` / `scene_apply` / `scene_list` / `scene_delete` | Snapshot and restore the state of several devices |
+
+Devices are addressed by the name you gave them in the app (case-insensitive; a
+unique part of the name is enough), by IP, or by group.
+
+## Setup
+
+Requires Python 3.11+.
+
+```powershell
+git clone https://github.com/Jishnuraj07/tapo-kasa-mcp
+cd tapo-kasa-mcp
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+```
+
+**1. Store your TP-Link login** (the one you use in the Tapo or Kasa app). It goes
+to your system credential store (Windows Credential Manager, macOS Keychain, Secret
+Service), never to a file:
+
+```powershell
+.\.venv\Scripts\tapo-kasa-mcp.exe login
+```
+
+**2. Check discovery:**
+
+```powershell
+.\.venv\Scripts\tapo-kasa-mcp.exe discover
+```
+
+**3. Register with your MCP client.** For Claude Code, from this folder:
+
+```powershell
+claude mcp add tapo-kasa --scope user -- "$PWD\.venv\Scripts\tapo-kasa-mcp.exe"
+```
+
+Or edit the client's JSON config: the command is the `tapo-kasa-mcp` executable
+inside `.venv`, with no arguments.
+
+## Newer Tapo firmware (TPAP)
+
+Recent Tapo firmware can switch local login to a newer protocol, TPAP, that
+python-kasa doesn't support yet. `discover` lists such devices as unreachable. In
+the Tapo app, turning on **Third-Party Compatibility** switches the device back to
+KLAP, which works.
+
+## Configuration (environment variables, all optional)
+
+| Variable | Purpose |
+|---|---|
+| `TAPO_KASA_HOSTS` | Comma-separated IPs to always include (for devices that miss broadcast discovery) |
+| `TAPO_KASA_DISCOVERY_TARGETS` | Comma-separated broadcast addresses to scan (default: every local private subnet) |
+| `TAPO_KASA_MCP_HOME` | State folder (default `~/.tapo-kasa-mcp`: device cache and scenes, no credentials) |
+| `KASA_USERNAME` / `KASA_PASSWORD` | Login fallback if the credential store isn't available |
+
+## Safety
+
+- Credentials are read from the credential store at connect time and never returned
+  to agents, logged, or cached. The device cache holds addresses and connection types only.
+- Network identifiers (device id, Wi-Fi SSID, MAC) are not exposed to agents.
+- Only switches, numbers and choices can be set: no reboot, factory reset or
+  firmware actions, and firmware auto-update can't be turned off.
+
+## Status
+
+Verified end to end over MCP stdio on a Tapo L920 light strip (firmware 1.4.4): discovery,
+status and features, color, white temperature, built-in effects, both custom effect
+styles, segment colors, scenes, groups, and the guard-rails.
+
+- Other device types (plugs, power strips, bulbs, switches, hub sensors) go through
+  python-kasa's generic feature and module APIs, but haven't been tested on hardware here.
+- `segment_colors` uses the strip's built-in "star" segment preset with your colors:
+  the L920 rejects segment rules with a new id, and reports the sent colors back
+  unchanged. How the colors are spread across the segments is up to the firmware.
+- `twinkle` uses the field layout captured from the app's "Christmas" effect; how the
+  hue/brightness ranges combine is inferred.
+
+## Development
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m pytest
+```

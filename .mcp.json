@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "tapo-kasa": {
+      "command": "D:\\projecs\\tapo-kasa-mcp\\.venv\\Scripts\\tapo-kasa-mcp.exe",
+      "args": []
+    }
+  }
+}
