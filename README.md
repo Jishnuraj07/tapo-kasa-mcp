@@ -7,7 +7,7 @@ hub sensors.
 
 It builds on [python-kasa](https://github.com/python-kasa/python-kasa) and adds
 light-strip extras recovered by reverse-engineering the Tapo app: custom animated
-effects and per-segment colors. The research is in
+effects and still color bands. The research is in
 [tapo-l920-reverse-engineering](https://github.com/Jishnuraj07/tapo-l920-reverse-engineering).
 
 Everything runs on your LAN. No TP-Link cloud calls are made at runtime.
@@ -21,9 +21,9 @@ Everything runs on your LAN. No TP-Link cloud calls are made at runtime.
 | `list_features` / `set_feature` | Read or change any setting a device exposes (works for every device type) |
 | `set_power` | On/off for one or many devices, power-strip sockets, or the groups `all` / `lights` / `plugs` |
 | `set_light` | Brightness, color (name, `#hex`, `[h,s,b]`) or white temperature (`2700K`) in one call |
-| `list_effects` / `set_effect` | Built-in effects on strips and bulbs; `off` clears any effect or segment colors |
+| `list_effects` / `set_effect` | Built-in effects on strips and bulbs; `off` clears any effect or bands |
 | `custom_effect` | Your own animated effect: `flow` (colors travel along the strip) or `twinkle` |
-| `segment_colors` | Static color bands along a Tapo light strip, in order (verified on an L920) |
+| `segment_colors` | Still color bands along a light strip, one per color, in order (verified by eye on an L920) |
 | `energy_usage` | Watts and kWh for energy-monitoring plugs |
 | `scene_save` / `scene_apply` / `scene_list` / `scene_delete` | Snapshot and restore the state of several devices |
 
@@ -92,32 +92,33 @@ KLAP, which works.
 
 Verified end to end over MCP stdio on a Tapo L920 light strip (firmware 1.4.4): discovery,
 status and features, color, white temperature, built-in effects, both custom effect
-styles, segment colors, scenes, groups, and the guard-rails.
+styles, color bands, scenes, groups, and the guard-rails.
 
 - Other device types (plugs, power strips, bulbs, switches, hub sensors) go through
   python-kasa's generic feature and module APIs, but haven't been tested on hardware here.
-- `segment_colors` uses the strip's built-in "star" segment preset with your colors
-  (the L920 rejects segment rules with a new id). Checked by eye: red, green and blue
-  show as separate bands along the strip.
+- `segment_colors` sends a `static` lighting effect (a type from the Tapo app's effect
+  enum). Checked by eye on an L920: red, white and blue show as three still bands, and
+  stay when dimmed. An earlier version used the app's "star" segment preset instead;
+  that is a twinkling effect, not bands.
 - `twinkle` uses the field layout captured from the app's "Christmas" effect; how the
   hue/brightness ranges combine is inferred.
 
 ## Light-strip patterns
 
-How segment colors interact with everything else, as observed on an L920 (firmware 1.4.4)
-and handled by the tools:
+How bands and effects interact, as observed on an L920 (firmware 1.4.4) and handled by
+the tools:
 
-| Action | Effect on segment colors |
+| Action | Effect on bands or a running effect |
 |---|---|
 | `segment_colors` | Turns the strip on and replaces a running effect |
 | `set_light` with a color or white temperature, or `set_effect` with a name | Replaces them |
-| `set_light` with only `brightness` | Keeps them: the strip would drop them, so the server re-sends them dimmed |
-| `set_effect(device, "off")` | Clears them (and any effect); the strip stays on in its plain color |
-| Power off and on | Keeps them |
-| Scenes | Saved and restored, including clearing them when the scene had none |
+| `set_light` with only `brightness` | Keeps them and dims them (sent as `bAdjusted: 1`; a plain brightness change would drop them) |
+| `set_effect(device, "off")` | Clears them; the strip stays on in its plain color |
 
-While segment colors are showing, `list_devices` and `device_status` report them under
-`light.segments`; the plain `hsb` value is then not what the strip displays.
+The app's segment effects (animated presets such as "star", set from the Tapo app) are
+reported as `light.segment_effect`, are stopped by `set_effect(device, "off")`, and are
+saved and restored by scenes. Bands and other custom effects can't be read back, so a
+scene restores them as the plain color.
 
 ## Development
 

@@ -25,16 +25,17 @@ def test_random_has_christmas_fields():
     assert body["display_colors"] == [[136, 98, 100], [350, 97, 100]]
 
 
-def test_segment_rule_matches_device_rule_shape():
-    # Shape the strip returned from get_segment_effect_rule.
-    device_rule = {"id": "x", "name": "star", "custom": 0, "enable": 0, "brightness": 50,
-                   "display_colors": [[0, 0, 100, 0]]}
-    rule = effects.segment_rule([[0, 0, 100], [240, 100, 100]], brightness=60)
-    assert set(rule) == set(device_rule)
-    assert rule["display_colors"] == [[0, 0, 100, 0], [240, 100, 100, 0]]
-    assert rule["enable"] == 1 and rule["brightness"] == 60
-    # the strip only accepts its built-in preset id (verified on an L920)
-    assert rule["id"] == effects.STAR_SEGMENT_PRESET and rule["custom"] == 0
+def test_static_effect_shape():
+    # The body the L920 adopted and showed as still bands (checked by eye).
+    palette = [[0, 100, 100], [0, 0, 100], [240, 100, 100]]
+    body = effects.static_effect(palette, brightness=60)
+    assert body["type"] == "static" and body["custom"] == 1 and body["enable"] == 1
+    assert body["display_colors"] == palette and body["sequence"] == palette
+    assert (body["transition"], body["duration"], body["direction"], body["spread"]) == (0, 0, 1, 1)
+    assert body["expansion_strategy"] == 1 and body["segments"] == [0] and body["brightness"] == 60
+    assert body["id"].startswith("TapoStrip_")
+    with pytest.raises(ValueError):
+        effects.static_effect(palette, brightness=0)
 
 
 @pytest.mark.parametrize(

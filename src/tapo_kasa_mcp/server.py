@@ -8,7 +8,6 @@ from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
 from kasa import Device, KasaException, Module
-from kasa.smart import SmartDevice
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
@@ -16,7 +15,7 @@ from mcp.types import ToolAnnotations
 from . import effects
 from .colors import parse_color, parse_palette
 from .features import coerce, describe, jsonable, visible
-from .lights import apply_light, apply_segments, capabilities, light_state, segment_rule_now, stop_patterns
+from .lights import apply_light, capabilities, light_state, stop_patterns
 from .credentials import SetupError
 from .registry import Registry, Target
 from .scenes import load_scenes, restore, save_scenes, snapshot
@@ -31,8 +30,8 @@ strips, switches, hub sensors) on the local network.
   saturation 0-100, brightness 1-100].
 - set_light turns a light on and sets brightness / color / white temperature in one call.
 - Light strips also support built-in effects (list_effects / set_effect), custom
-  animated effects (custom_effect) and colored bands along the strip (segment_colors).
-  set_effect(device, "off") clears both effects and bands; a new color clears them too.
+  animated effects (custom_effect) and still colored bands along the strip (segment_colors).
+  set_effect(device, "off") clears any effect or bands; a new color clears them too.
 - Scenes save and restore the state of several devices at once.
 """
 
@@ -222,8 +221,8 @@ async def set_light(
     """Turn a light on (or off) and set any of brightness (1-100), color, or white temperature in kelvin.
 
     color: a name ("teal"), white tone ("warm white"), "#ff8800", "2700K", or [hue, saturation, brightness].
-    Setting a color or white temperature stops a running effect and segment colors;
-    changing only brightness keeps segment colors.
+    Setting a color or white temperature stops a running effect or bands;
+    changing only brightness keeps them and dims them.
     """
     _check_int("brightness", brightness, 1, 100)
     spec = parse_color(color) if color is not None else None
@@ -265,7 +264,8 @@ async def list_effects(device: str) -> dict[str, Any]:
 async def set_effect(device: str, effect: str, brightness: int | None = None) -> dict[str, Any]:
     """Start a built-in effect by name (see list_effects).
 
-    'off' stops whatever pattern is showing: an effect, a custom effect, or segment colors.
+    'off' stops whatever pattern is showing: an effect, a custom effect, bands, or an app
+    segment effect.
     The light stays on in its plain color.
     """
     _check_int("brightness", brightness, 1, 100)
@@ -286,7 +286,7 @@ async def set_effect(device: str, effect: str, brightness: int | None = None) ->
             raise ValueError(f"Unknown effect '{effect}'. Available: {', '.join(eff.effect_list[1:])}")
         if not dev.is_on:
             await dev.turn_on()
-        await eff.set_effect(name, brightness=brightness)  # the strip drops segment colors itself
+        await eff.set_effect(name, brightness=brightness)  # the strip drops a segment effect itself
         await dev.update()
         return summarize(dev, label)
 
@@ -348,23 +348,25 @@ async def custom_effect(
 
 @tool(WRITE)
 async def segment_colors(device: str, colors: list[str | list[int]], brightness: int = 100) -> dict[str, Any]:
-    """Show static colored bands along a Tapo light strip, in order (e.g. red, white, blue).
+    """Show still colored bands along a light strip, in the order given (e.g. red, white, blue).
 
-    colors: 1-16 colors (names, "#hex" or [h, s, b]). Tapo light strips only (verified on an L920).
+    colors: 1-16 colors (names, "#hex" or [h, s, b]); each becomes one band (verified on an L920).
     Turns the strip on and replaces a running effect. To dim, call set_light with only
-    brightness (keeps the bands). To clear, call set_effect(device, "off") or set a color.
+    brightness (the bands stay). To clear, call set_effect(device, "off") or set a color.
     """
     _check_int("brightness", brightness, 1, 100)
-    palette = parse_palette(colors)
+    body = effects.static_effect(parse_palette(colors), brightness=brightness)
     target = await _one(device)
     label = registry.label(target)
 
     async def act(dev: Device) -> dict[str, Any]:
-        if not isinstance(dev, SmartDevice) or segment_rule_now(dev) is None:
-            raise ValueError(f"{label} doesn't support segment colors (Tapo light strips only).")
-        sent = await apply_segments(dev, palette, brightness)
+        if Module.LightEffect not in dev.modules or not dev.modules[Module.LightEffect].has_custom_effects:
+            raise ValueError(f"{label} doesn't support colored bands (light strips only).")
+        if not dev.is_on:
+            await dev.turn_on()
+        await dev.modules[Module.LightEffect].set_custom_effect(body)
         await dev.update()
-        return {"device": summarize(dev, label), "sent": sent}
+        return {"device": summarize(dev, label), "bands": [c for c in body["display_colors"]]}
 
     return await registry.run(target, act)
 

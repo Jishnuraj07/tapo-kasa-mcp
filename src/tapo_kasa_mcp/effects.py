@@ -7,9 +7,13 @@ payloads from an L920 strip (see the tapo-l920-reverse-engineering repo):
   identical to python-kasa's built-in "Aurora" body.
 - random effects (`set_lighting_effect`, type "random"): same fields as the
   captured "Christmas" body; how the ranges combine is inferred.
-- segment effects (`apply_segment_effect_rule`): the L920 rejects rules with a
-  new id (PARAMS_ERROR), but accepts its built-in "star" preset with any colors
-  and reports them back unchanged. Tapo light strips only.
+- static effects (`set_lighting_effect`, type "static"): still color bands along
+  the strip, one band per color. The type comes from the app's effect-type enum
+  (RANDOM, SEQUENCE, STATIC, PULSE). Checked by eye on an L920: the strip ignores
+  a static body without the sequence fields, and shows bands with them.
+
+Segment effects (`apply_segment_effect_rule`, e.g. the built-in "star") are
+animated presets from the app, not static colors; see lights.py.
 """
 
 from __future__ import annotations
@@ -98,20 +102,24 @@ def random_effect(
     }
 
 
-# TP-Link's global id for the built-in "star" segment preset (the same on every strip).
-STAR_SEGMENT_PRESET = "TapoStrip_3yT4igiBxSouTdlEOi3XpK"
-
-
-def segment_rule(palette: list[list[int]], *, brightness: int = 100) -> dict:
-    """Static colors laid out along the strip's segments (Tapo light strips)."""
+def static_effect(palette: list[list[int]], *, brightness: int = 100, name: str = "Agent bands") -> dict:
+    """Still colored bands along the strip, in the order given (verified on an L920)."""
     _check("brightness", brightness, 1, 100)
     return {
-        "id": STAR_SEGMENT_PRESET,
-        "name": "star",
-        "custom": 0,
-        "enable": 1,
+        "custom": 1,
+        "id": effect_id(),
         "brightness": brightness,
-        # The 4th value is 0 in every rule we captured. It is not a segment index;
-        # most likely a color-temperature slot, where 0 means "use hue/saturation".
-        "display_colors": [[h, s, b, 0] for h, s, b in palette],
+        "name": name[:32],
+        "enable": 1,
+        "segments": [0],
+        "expansion_strategy": 1,
+        "display_colors": palette,
+        "type": "static",
+        # Without these sequence fields the strip replies OK but keeps its old effect.
+        "sequence": palette,
+        "transition": 0,
+        "duration": 0,
+        "direction": 1,
+        "spread": 1,
+        "repeat_times": 0,
     }
