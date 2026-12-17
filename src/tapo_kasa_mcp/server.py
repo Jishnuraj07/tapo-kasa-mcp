@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+from dataclasses import dataclass
 from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
@@ -12,7 +13,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from . import effects
+from . import effects, music
 from .colors import parse_color, parse_palette
 from .features import coerce, describe, jsonable, visible
 from .lights import apply_light, capabilities, light_state, stop_patterns
@@ -32,6 +33,9 @@ strips, switches, hub sensors) on the local network.
 - Light strips also support built-in effects (list_effects / set_effect), custom
   animated effects (custom_effect) and still colored bands along the strip (segment_colors).
   set_effect(device, "off") clears any effect or bands; a new color clears them too.
+- music_sync makes a light strip pulse to whatever this PC is playing (Spotify, YouTube,
+  games): it listens to the speaker output, not a microphone. It runs until
+  stop_music_sync or any other change to that light, then puts the light back.
 - Scenes save and restore the state of several devices at once.
 """
 
@@ -81,6 +85,9 @@ def summarize(dev: Device, name: str) -> dict[str, Any]:
     light = light_state(dev)
     if light is not None:
         out["light"] = light
+    running = _music.get(dev.host)
+    if running is not None:
+        out["music_sync"] = running.sync.status()
     if Module.Energy in dev.modules:
         try:
             out["power_w"] = jsonable(dev.modules[Module.Energy].current_consumption)
@@ -200,6 +207,7 @@ async def set_power(devices: list[str], on: bool) -> dict[str, Any]:
             return {"name": label, "on": on}
 
         try:
+            await _end_music(target)
             return await registry.run(target, act)
         except Exception as e:  # noqa: BLE001 - one failure must not hide the others
             return {"name": label, "error": f"{type(e).__name__}: {e}"}
@@ -232,6 +240,7 @@ async def set_light(
         raise ValueError("give either color or color_temp, not both")
     target = await _one(device)
     label = registry.label(target)
+    await _end_music(target)
 
     async def act(dev: Device) -> dict[str, Any]:
         if Module.Light not in dev.modules:
@@ -271,6 +280,7 @@ async def set_effect(device: str, effect: str, brightness: int | None = None) ->
     _check_int("brightness", brightness, 1, 100)
     target = await _one(device)
     label = registry.label(target)
+    await _end_music(target)
 
     async def act(dev: Device) -> dict[str, Any]:
         if Module.LightEffect not in dev.modules:
@@ -333,6 +343,7 @@ async def custom_effect(
         raise ValueError("style must be 'flow' or 'twinkle'")
     target = await _one(device)
     label = registry.label(target)
+    await _end_music(target)
 
     async def act(dev: Device) -> dict[str, Any]:
         if Module.LightEffect not in dev.modules or not dev.modules[Module.LightEffect].has_custom_effects:
@@ -340,6 +351,7 @@ async def custom_effect(
         if not dev.is_on:
             await dev.turn_on()
         await dev.modules[Module.LightEffect].set_custom_effect(body)
+        _sent_effects[dev.host] = body
         await dev.update()
         return {"device": summarize(dev, label), "sent": body}
 
@@ -358,6 +370,7 @@ async def segment_colors(device: str, colors: list[str | list[int]], brightness:
     body = effects.static_effect(parse_palette(colors), brightness=brightness)
     target = await _one(device)
     label = registry.label(target)
+    await _end_music(target)
 
     async def act(dev: Device) -> dict[str, Any]:
         if Module.LightEffect not in dev.modules or not dev.modules[Module.LightEffect].has_custom_effects:
@@ -365,10 +378,148 @@ async def segment_colors(device: str, colors: list[str | list[int]], brightness:
         if not dev.is_on:
             await dev.turn_on()
         await dev.modules[Module.LightEffect].set_custom_effect(body)
+        _sent_effects[dev.host] = body
         await dev.update()
         return {"device": summarize(dev, label), "bands": [c for c in body["display_colors"]]}
 
     return await registry.run(target, act)
+
+
+# ---------------- music ----------------
+
+
+@dataclass
+class _MusicRun:
+    sync: music.MusicSync
+    target: Target
+    label: str
+    before: dict[str, Any]
+    effect: dict[str, Any] | None  # the custom effect / bands showing before, to put back
+    refresher: asyncio.Task[None] | None = None
+
+
+_music: dict[str, _MusicRun] = {}
+_sent_effects: dict[str, dict[str, Any]] = {}  # last custom effect body sent per host
+
+
+def _showing(dev: Device) -> dict[str, Any] | None:
+    """The custom effect this server sent, if it is still the one running on the strip."""
+    body = _sent_effects.get(dev.host)
+    running = dev.sys_info.get("lighting_effect") or {}
+    if body and running.get("enable") and running.get("id") == body.get("id"):
+        return body
+    return None
+
+
+async def _keep_session(run: _MusicRun) -> None:
+    while True:
+        await asyncio.sleep(music.REFRESH_SECONDS)
+        try:
+            run.sync.set_session(await registry.run(run.target, music.open_session))
+        except Exception as e:  # noqa: BLE001 - keep trying; status shows the problem
+            run.sync.error = f"session refresh failed: {type(e).__name__}: {e}"
+
+
+async def _end_music(target: Target, *, put_back: bool = False) -> dict[str, Any] | None:
+    """Stop music sync on the target's device; put_back restores what it showed before."""
+    run = _music.pop(target[0].host, None)
+    if run is None:
+        return None
+    if run.refresher is not None:
+        run.refresher.cancel()
+    await asyncio.to_thread(run.sync.stop)
+
+    async def act(dev: Device) -> None:
+        await music.close_session(dev)
+        if put_back:
+            await restore(dev, run.before)
+            if run.effect and run.before.get("on"):
+                await dev.modules[Module.LightEffect].set_custom_effect(run.effect)
+                _sent_effects[dev.host] = run.effect
+
+    result: dict[str, Any] = {"name": run.label, **run.sync.status(), "running": False}
+    try:
+        await registry.run(run.target, act)
+    except Exception as e:  # noqa: BLE001
+        result["warning"] = f"couldn't switch the strip's music mode off: {type(e).__name__}: {e}"
+    return result
+
+
+@tool(WRITE)
+async def music_sync(
+    device: str,
+    colors: list[str | list[int]] | None = None,
+    sensitivity: int = 3,
+    brightness: int = 100,
+    delay_ms: int = 0,
+) -> dict[str, Any]:
+    """Make a light strip pulse to whatever this PC is playing: Spotify, YouTube, games.
+
+    Listens to the PC's speaker output (not a microphone), tracks the beat and tempo, and
+    drives the strip's own music mode: a flash on each beat and a glow that follows the
+    loudness in between. Runs in the background until stop_music_sync, any other change
+    to that light, or the MCP server stopping.
+    colors: colors to step through, one per beat. Default: automatic, following the
+        music's mood (calm -> blue, building -> purple, intense -> red/orange).
+    sensitivity: 1 (only strong beats) to 5 (reacts to more of the music).
+    brightness: 1-100, the peak brightness of a beat.
+    delay_ms: 0-1000, hold the light back to match a speaker that plays late
+        (Bluetooth speakers are often 150-300 ms behind).
+    """
+    reason = music.audio_available()
+    if reason:
+        raise ValueError(reason)
+    _check_int("sensitivity", sensitivity, 1, 5)
+    _check_int("brightness", brightness, 1, 100)
+    _check_int("delay_ms", delay_ms, 0, 1000)
+    palette = [[h, s] for h, s, _ in parse_palette(colors)] if colors else None
+    target = await _one(device)
+    label = registry.label(target)
+    previous = _music.get(target[0].host)
+    if previous is not None:  # restarting with new settings: keep the original "before"
+        await _end_music(target)
+
+    async def act(dev: Device) -> tuple[int, dict[str, Any], dict[str, Any] | None, music.Session]:
+        version = music.music_version(dev)
+        if version is None:
+            raise ValueError(f"{label} has no music mode (it works on Tapo light strips such as the L920).")
+        before = previous.before if previous else snapshot(dev)
+        effect = previous.effect if previous else _showing(dev)
+        if not dev.is_on:
+            await dev.turn_on()
+        await stop_patterns(dev)  # music mode is reliable from a plain color
+        return version, before, effect, await music.open_session(dev)
+
+    version, before, effect, session = await registry.run(target, act)
+    sync = music.MusicSync(
+        target[0].host, version, palette=palette, brightness=brightness, sensitivity=sensitivity, delay_ms=delay_ms
+    )
+    sync.set_session(session)
+    sync.start()
+    await asyncio.sleep(1.5)
+    if not sync.running:
+        await registry.run(target, music.close_session)
+        raise ValueError(f"Couldn't listen to this PC's audio output: {sync.error or 'capture stopped'}")
+    run = _MusicRun(sync, target, label, before, effect)
+    run.refresher = asyncio.create_task(_keep_session(run))
+    _music[target[0].host] = run
+    return {
+        "device": label,
+        **sync.status(),
+        "note": "Play something on this PC; the strip flashes on each beat and glows with the loudness. "
+        "stop_music_sync puts the light back as it was.",
+    }
+
+
+@tool(WRITE)
+async def stop_music_sync(device: str | None = None) -> dict[str, Any]:
+    """Stop music sync on one light strip (default: all) and put each light back as it was."""
+    if device is None:
+        targets = [run.target for run in list(_music.values())]
+    else:
+        targets = [await _one(device)]
+    stopped = [r for t in targets if (r := await _end_music(t, put_back=True)) is not None]
+    return {"stopped": stopped or ["music sync wasn't running"]}
 
 
 # ---------------- energy ----------------
@@ -458,6 +609,7 @@ async def scene_apply(name: str) -> dict[str, Any]:
             if rec is None:  # not cached under its id (e.g. new IP): fall back to the address
                 rec, _ = await registry.find(entry["host"])
             target: Target = (rec, entry.get("child_id"))
+            await _end_music(target)
             await registry.run(target, lambda d: restore(d, entry["state"]))
             return {"name": entry["name"], "ok": True}
         except Exception as e:  # noqa: BLE001

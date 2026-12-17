@@ -7,7 +7,7 @@ hub sensors.
 
 It builds on [python-kasa](https://github.com/python-kasa/python-kasa) and adds
 light-strip extras recovered by reverse-engineering the Tapo app: custom animated
-effects and still color bands. The research is in
+effects, still color bands, and music sync from your PC. The research is in
 [tapo-l920-reverse-engineering](https://github.com/Jishnuraj07/tapo-l920-reverse-engineering).
 
 Everything runs on your LAN. No TP-Link cloud calls are made at runtime.
@@ -24,6 +24,7 @@ Everything runs on your LAN. No TP-Link cloud calls are made at runtime.
 | `list_effects` / `set_effect` | Built-in effects on strips and bulbs; `off` clears any effect or bands |
 | `custom_effect` | Your own animated effect: `flow` (colors travel along the strip) or `twinkle` |
 | `segment_colors` | Still color bands along a light strip, one per color, in order (verified by eye on an L920) |
+| `music_sync` / `stop_music_sync` | A light strip pulses to whatever this PC plays (Spotify, YouTube, games); stopping puts the light back |
 | `energy_usage` | Watts and kWh for energy-monitoring plugs |
 | `scene_save` / `scene_apply` / `scene_list` / `scene_delete` | Snapshot and restore the state of several devices |
 
@@ -64,6 +65,44 @@ claude mcp add tapo-kasa --scope user -- "$PWD\.venv\Scripts\tapo-kasa-mcp.exe"
 Or edit the client's JSON config: the command is the `tapo-kasa-mcp` executable
 inside `.venv`, with no arguments.
 
+## Music sync
+
+Light strips with a music mode (Tapo L920 and similar) can pulse to the music this PC
+plays. It needs two extra packages:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[music]"
+```
+
+Then ask your agent ("make Bat Light dance to my Spotify"), or run it from a terminal
+until Ctrl+C:
+
+```powershell
+.\.venv\Scripts\tapo-kasa-mcp.exe music "Bat Light"
+```
+
+The strip flashes on each beat and glows with the loudness in between. Colors follow
+the song's mood (calm: blue, building: purple, intense: red/orange), swinging a little
+on each beat. Options:
+
+| Option | Meaning |
+|---|---|
+| `--colors red blue purple` | Step through your own colors, one per beat, instead of the mood colors |
+| `--sensitivity 1-5` | Default 3. 1 is the plain pulse; 5 also flashes on strong off-beat kicks |
+| `--brightness 1-100` | Peak brightness of a beat |
+| `--delay 0-1000` | Hold the light back (ms) if your speaker plays noticeably late |
+
+How it works: the PC records its own speaker output (a loopback, not a microphone).
+It finds bass onsets, works out the tempo and where the beat falls, then keeps flashing
+on that grid. A beat the audio hides for a moment is filled in, and an off-beat kick
+doesn't pull the grid out of phase. Frames go to the strip's built-in music mode over UDP,
+the same channel the Tapo app feeds from a phone's microphone, at most about five a
+second (faster frames make the strip flicker). It follows whichever output is playing,
+so headphones and Bluetooth speakers work.
+Windows only for now (WASAPI loopback). Another change to the light (a color, an
+effect, power) ends music sync; `stop_music_sync` or Ctrl+C restores what the strip
+showed before, bands included.
+
 ## Newer Tapo firmware (TPAP)
 
 Recent Tapo firmware can switch local login to a newer protocol, TPAP, that
@@ -92,7 +131,8 @@ KLAP, which works.
 
 Verified end to end over MCP stdio on a Tapo L920 light strip (firmware 1.4.4): discovery,
 status and features, color, white temperature, built-in effects, both custom effect
-styles, color bands, scenes, groups, and the guard-rails.
+styles, color bands, scenes, groups, and the guard-rails. Music sync was checked by eye
+with Spotify playing through a Bluetooth speaker: the strip pulses in time with the beat.
 
 - Other device types (plugs, power strips, bulbs, switches, hub sensors) go through
   python-kasa's generic feature and module APIs, but haven't been tested on hardware here.

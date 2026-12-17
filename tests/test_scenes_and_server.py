@@ -188,7 +188,7 @@ def test_tools_registered_with_annotations():
     assert set(tools) == {
         "list_devices", "device_status", "list_features", "set_feature", "set_power", "set_light",
         "list_effects", "set_effect", "custom_effect", "segment_colors", "energy_usage",
-        "scene_save", "scene_apply", "scene_list", "scene_delete",
+        "scene_save", "scene_apply", "scene_list", "scene_delete", "music_sync", "stop_music_sync",
     }
     for name in ("list_devices", "device_status", "list_features", "list_effects", "energy_usage", "scene_list"):
         assert tools[name].annotations.read_only_hint is True, name
