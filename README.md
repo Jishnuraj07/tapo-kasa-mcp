@@ -21,9 +21,9 @@ Everything runs on your LAN. No TP-Link cloud calls are made at runtime.
 | `list_features` / `set_feature` | Read or change any setting a device exposes (works for every device type) |
 | `set_power` | On/off for one or many devices, power-strip sockets, or the groups `all` / `lights` / `plugs` |
 | `set_light` | Brightness, color (name, `#hex`, `[h,s,b]`) or white temperature (`2700K`) in one call |
-| `list_effects` / `set_effect` | Built-in effects on strips and bulbs, or `off` |
+| `list_effects` / `set_effect` | Built-in effects on strips and bulbs; `off` clears any effect or segment colors |
 | `custom_effect` | Your own animated effect: `flow` (colors travel along the strip) or `twinkle` |
-| `segment_colors` | Static color bands along a Tapo light strip (L900/L920/L930) |
+| `segment_colors` | Static color bands along a Tapo light strip, in order (verified on an L920) |
 | `energy_usage` | Watts and kWh for energy-monitoring plugs |
 | `scene_save` / `scene_apply` / `scene_list` / `scene_delete` | Snapshot and restore the state of several devices |
 
@@ -96,11 +96,28 @@ styles, segment colors, scenes, groups, and the guard-rails.
 
 - Other device types (plugs, power strips, bulbs, switches, hub sensors) go through
   python-kasa's generic feature and module APIs, but haven't been tested on hardware here.
-- `segment_colors` uses the strip's built-in "star" segment preset with your colors:
-  the L920 rejects segment rules with a new id, and reports the sent colors back
-  unchanged. How the colors are spread across the segments is up to the firmware.
+- `segment_colors` uses the strip's built-in "star" segment preset with your colors
+  (the L920 rejects segment rules with a new id). Checked by eye: red, green and blue
+  show as separate bands along the strip.
 - `twinkle` uses the field layout captured from the app's "Christmas" effect; how the
   hue/brightness ranges combine is inferred.
+
+## Light-strip patterns
+
+How segment colors interact with everything else, as observed on an L920 (firmware 1.4.4)
+and handled by the tools:
+
+| Action | Effect on segment colors |
+|---|---|
+| `segment_colors` | Turns the strip on and replaces a running effect |
+| `set_light` with a color or white temperature, or `set_effect` with a name | Replaces them |
+| `set_light` with only `brightness` | Keeps them: the strip would drop them, so the server re-sends them dimmed |
+| `set_effect(device, "off")` | Clears them (and any effect); the strip stays on in its plain color |
+| Power off and on | Keeps them |
+| Scenes | Saved and restored, including clearing them when the scene had none |
+
+While segment colors are showing, `list_devices` and `device_status` report them under
+`light.segments`; the plain `hsb` value is then not what the strip displays.
 
 ## Development
 
